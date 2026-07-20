@@ -45,6 +45,34 @@ class Settings(BaseSettings):
     api_port: int = 8000
     api_base_url: str = "http://127.0.0.1:8000"
 
+    # --- Administrator escalation ---
+    # "inbox" keeps everything in the database and the admin panel: no external service, which
+    # is what the tests and a local demo use. "email" and "rest" reach outside.
+    admin_channel: Literal["inbox", "email", "rest"] = "inbox"
+    admin_name: str = "Duty manager"
+    approval_ttl_hours: int = 24
+
+    # email channel
+    smtp_host: str = "localhost"
+    smtp_port: int = 1025
+    smtp_username: str = ""
+    smtp_password: str = ""
+    smtp_use_tls: bool = False
+    smtp_from: str = "assistant@cityparkcentral.example"
+    admin_email: str = "duty.manager@cityparkcentral.example"
+    imap_host: str = ""
+    imap_port: int = 993
+    imap_username: str = ""
+    imap_password: str = ""
+    imap_mailbox: str = "INBOX"
+
+    # rest channel
+    admin_webhook_url: str = ""
+    admin_webhook_token: str = ""
+    #: Shared secret required on the inbound decision callback. Empty disables the callback,
+    #: which is the safe default: an unauthenticated approval endpoint is worse than none.
+    admin_callback_token: str = ""
+
     def ensure_dirs(self) -> None:
         """Create parent directories for any file-backed settings."""
         for path in (self.sqlite_path, self.checkpoint_path):

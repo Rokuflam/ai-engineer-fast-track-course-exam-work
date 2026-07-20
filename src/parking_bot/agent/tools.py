@@ -13,6 +13,7 @@ raising, so the model can apologise or ask a better question rather than the tur
 
 from __future__ import annotations
 
+import logging
 from datetime import datetime
 
 from langchain_core.tools import tool
@@ -23,6 +24,8 @@ from parking_bot.db.database import session
 from parking_bot.db.models import ReservationRequest
 from parking_bot.db.repository import LotNotFoundError
 from parking_bot.retrieval.retriever import get_retriever
+
+logger = logging.getLogger(__name__)
 
 _ACCEPTED_DATETIME_FORMATS = (
     "%Y-%m-%d %H:%M",
@@ -242,6 +245,11 @@ def submit_reservation(
         overlapping = repo.count_overlapping(conn, lot.code, starts, ends)
         reservation = repo.create_reservation(conn, request)
 
+    # Hand off to the administrator. This is the seam between the two agents: the customer
+    # agent knows only that an escalation was raised, never what the risk assessment said --
+    # a capacity warning or a duplicate-booking flag is for the duty manager, not the customer.
+    escalation_note = _escalate(reservation.reference)
+
     pressure = ""
     if overlapping >= lot.total_spaces:
         pressure = (
@@ -252,9 +260,29 @@ def submit_reservation(
         f"Reservation {reservation.reference} submitted for {reservation.first_name} "
         f"{reservation.last_name}, vehicle {reservation.plate}, at {lot.name}, from "
         f"{reservation.starts_at:%Y-%m-%d %H:%M} to {reservation.ends_at:%Y-%m-%d %H:%M}. "
-        f"Status: pending review by our parking team.{pressure} "
+        f"Status: pending review by our parking team.{pressure} {escalation_note} "
         f"Give the customer the reference {reservation.reference}."
     )
+
+
+def _escalate(reference: str) -> str:
+    """Raise the approval request, and never let a failure here lose the booking.
+
+    The reservation is already stored as pending. If the administrator cannot be reached the
+    right outcome is a booking that waits slightly longer, not an apology to a customer whose
+    details were just discarded.
+    """
+    from parking_bot.admin_agent.service import get_admin_service
+
+    try:
+        get_admin_service().escalate(reference)
+    except Exception as exc:  # noqa: BLE001 - deliberately broad; see docstring
+        logger.warning("escalation of %s failed: %s", reference, exc)
+        return (
+            "It has been recorded for review, though the notification to the parking team did "
+            "not go through on the first attempt; they will still see it in their queue."
+        )
+    return "It has been sent to the parking team for review."
 
 
 @tool
@@ -275,13 +303,43 @@ def check_reservation(reference: str) -> str:
         )
 
     site_name = lot.name if lot else reservation.lot_code
-    note = f" Note from the team: {reservation.decision_note}" if reservation.decision_note else ""
+
+    # Anything the administrator decided since the customer last asked. Draining the queue
+    # here is what closes the loop back to the person who made the booking.
+    updates = _collect_updates(reservation.reference)
+
+    if updates:
+        # The update already quotes the administrator's note, so repeating the stored note
+        # would say the same thing twice in one breath.
+        tail = " Update: " + " ".join(updates)
+    else:
+        tail = (
+            f" Note from the team: {reservation.decision_note}"
+            if reservation.decision_note
+            else ""
+        )
+
+    waiting = ""
+    if reservation.status == "pending":
+        waiting = " It is still with our parking team; they normally review within a few minutes."
+
     return (
         f"Reservation {reservation.reference} at {site_name} for {reservation.first_name} "
         f"{reservation.last_name} (vehicle {reservation.plate}), "
         f"{reservation.starts_at:%Y-%m-%d %H:%M} to {reservation.ends_at:%Y-%m-%d %H:%M}. "
-        f"Status: {reservation.status}.{note}"
+        f"Status: {reservation.status}.{waiting}{tail}"
     )
+
+
+def _collect_updates(reference: str) -> list[str]:
+    """Fetch undelivered decision messages. A failure here must not hide the reservation."""
+    from parking_bot.admin_agent.service import get_admin_service
+
+    try:
+        return get_admin_service().customer_updates(reference)
+    except Exception as exc:  # noqa: BLE001 - status lookup must survive a broken queue
+        logger.warning("could not read customer updates for %s: %s", reference, exc)
+        return []
 
 
 ALL_TOOLS = [

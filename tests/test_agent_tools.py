@@ -17,8 +17,9 @@ from parking_bot.agent.tools import (
 
 
 @pytest.fixture(autouse=True)
-def wired(seeded_file_db, retriever, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Point the tools at the throwaway database and the test retriever."""
+def wired(seeded_file_db, retriever, admin_service, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Point the tools at the throwaway database, the test retriever and a model-free
+    escalation service."""
     monkeypatch.setattr(agent_tools, "get_retriever", lambda: retriever)
 
 
@@ -159,6 +160,88 @@ def test_check_reservation_handles_an_unknown_reference() -> None:
     output = check_reservation.invoke({"reference": "PK-NOPE00"})
 
     assert "No reservation found" in output
+
+
+# --- escalation to the administrator -----------------------------------------------
+
+
+def _reference_from(output: str) -> str:
+    return next(word for word in output.split() if word.startswith("PK-"))
+
+
+def test_submitting_escalates_to_the_administrator(admin_service, inbox) -> None:
+    """This is the seam between the two agents."""
+    output = _submit()
+
+    assert "sent to the parking team for review" in output
+    assert len(inbox.sent) == 1
+    assert inbox.last_message().reservation_reference == _reference_from(output)
+
+
+def test_the_customer_is_never_shown_the_risk_assessment(admin_service) -> None:
+    """Capacity pressure and duplicate flags are for the duty manager, not the customer."""
+    output = _submit()
+
+    for internal in ("recommendation", "blocker", "warning", "near_capacity", "findings"):
+        assert internal not in output.lower()
+
+
+def test_a_failing_escalation_does_not_lose_the_booking(
+    admin_service, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The reservation is already stored; a broken notifier must not discard it."""
+
+    def explode(reference: str, **kwargs):
+        raise RuntimeError("queue unavailable")
+
+    monkeypatch.setattr(admin_service, "escalate", explode)
+
+    output = _submit()
+
+    assert "PK-" in output
+    assert "did not go through" in output
+    assert "Status: pending" in output
+
+
+def test_the_decision_reaches_the_customer_on_the_next_status_check(
+    admin_service, reservation
+) -> None:
+    from parking_bot.escalation.models import AdminDecision
+
+    request = admin_service.escalate(reservation.reference)
+    admin_service.resolve(
+        request.id, AdminDecision(decision="approved", note="bay 3B"), decided_by="Dana"
+    )
+
+    output = check_reservation.invoke({"reference": reservation.reference})
+
+    assert "Status: confirmed" in output
+    assert "Update:" in output
+    assert "bay 3B" in output
+
+
+def test_a_pending_reservation_says_it_is_still_with_the_team(
+    admin_service, reservation
+) -> None:
+    admin_service.escalate(reservation.reference)
+
+    output = check_reservation.invoke({"reference": reservation.reference})
+
+    assert "Status: pending" in output
+    assert "still with our parking team" in output
+
+
+def test_an_update_is_shown_once_and_not_repeated(admin_service, reservation) -> None:
+    from parking_bot.escalation.models import AdminDecision
+
+    request = admin_service.escalate(reservation.reference)
+    admin_service.resolve(request.id, AdminDecision(decision="approved"), decided_by="Dana")
+
+    first = check_reservation.invoke({"reference": reservation.reference})
+    second = check_reservation.invoke({"reference": reservation.reference})
+
+    assert "Update:" in first
+    assert "Update:" not in second
 
 
 def test_every_tool_has_a_description_the_model_can_route_on() -> None:

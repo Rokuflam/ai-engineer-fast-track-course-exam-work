@@ -174,21 +174,65 @@ def build() -> Path:
         ("Opening hours, current prices, and live space availability", 1),
         ("Takes a reservation conversationally", 0),
         ("Collects name, surname, vehicle registration and period across several turns", 1),
-        ("Submits it as pending — a human reviews before it is confirmed", 1),
+        ("Escalates it to a human duty manager, who approves or rejects", 1),
+        ("Reports the decision back to the customer, with the manager's note", 1),
         ("Refuses to disclose internal company data", 0),
         ("Staff contact details, door codes, revenue, margins, corporate discounts", 1),
     ])
 
     # 3. Architecture
-    slide = _content_slide(prs, "Architecture")
+    slide = _content_slide(prs, "Architecture — two agents")
     _bullets(slide, Inches(0.9), Inches(1.7), Inches(11.5), Inches(5), [
-        ("Streamlit chat UI  →  FastAPI  →  LangGraph agent  →  Claude + tools", 0),
-        ("The graph owns conversation state, so a reservation can span several turns", 1),
+        ("Customer agent — a hand-built LangGraph StateGraph", 0),
+        ("Custom nodes, because guard rails must stand on every exit path", 1),
+        ("Per-thread checkpointing, so a reservation can span several turns", 1),
+        ("Administrator agent — LangChain chains plus create_agent", 0),
+        ("LCEL chain drafts the briefing; structured output reads the manager's reply", 1),
+        ("A tool-calling assistant answers the manager's questions about the queue", 1),
         ("Two data stores, split by the nature of the data", 0),
-        ("Milvus — static prose: general info, location, booking process, rules, payment", 1),
-        ("SQLite — dynamic facts: availability, opening hours, tariffs, reservations", 1),
-        ("Embeddings run locally (sentence-transformers/all-MiniLM-L6-v2)", 0),
-        ("Anthropic has no embeddings endpoint; local means one API key and offline tests", 1),
+        ("Milvus — static prose. SQLite — dynamic facts and the escalation hand-off", 1),
+        ("Embeddings run locally; Anthropic has no embeddings endpoint", 0),
+    ])
+
+    # 3b. The escalation loop
+    slide = _content_slide(prs, "How the two agents communicate")
+    _bullets(slide, Inches(0.9), Inches(1.7), Inches(11.5), Inches(5), [
+        ("They never call each other. They meet in the database.", 0),
+        ("submit_reservation → escalate() → risk check → briefing → channel", 1),
+        ("reply or button → interpret() → decision → reservation status → customer queue", 1),
+        ("check_reservation drains that queue, closing the loop", 1),
+        ("Why SQL rather than an in-memory queue", 0),
+        ("An escalation survives a restart and can be retried after a channel outage", 1),
+        ("Every step appends to escalation_events, so there is one audit trail", 1),
+        ("A unique index allows one open request per reservation — no double-notifying", 1),
+    ])
+
+    # 3c. Channels
+    slide = _content_slide(prs, "Reaching the administrator")
+    _bullets(slide, Inches(0.9), Inches(1.7), Inches(11.5), Inches(5), [
+        ("One interface, three implementations, chosen by ADMIN_CHANNEL", 0),
+        ("inbox — the admin panel. Default: no external service to demo or test", 1),
+        ("email — SMTP out, IMAP back, matched on [AR-XXXXXX] in subject or body", 1),
+        ("rest — webhook out, authenticated POST /admin/callback back", 1),
+        ("The admin panel always works, whichever channel is configured", 0),
+        ("A dead mail server degrades to 'open the panel', not to lost bookings", 1),
+        ("Delivery failures are shown in the panel, not swallowed", 1),
+        ("The callback is disabled unless a shared secret is set", 0),
+        ("An unauthenticated endpoint that confirms reservations is worse than none", 1),
+    ])
+
+    # 3d. Division of labour
+    slide = _content_slide(prs, "What the model does, and what it does not")
+    _bullets(slide, Inches(0.9), Inches(1.7), Inches(11.5), Inches(5), [
+        ("Arithmetic stays in code", 0),
+        ("Capacity, opening hours, policy limits — SQL already knows these exactly", 1),
+        ("A manager told 'the site is full' needs that to be true", 1),
+        ("Judgement goes to the model", 0),
+        ("Drafting a briefing a busy manager can act on in ten seconds", 1),
+        ("Reading 'yeah go on then, but stick them on level 3' as an approval", 1),
+        ("An explicit APPROVE token is matched by regex before the model is consulted", 0),
+        ("Low confidence is downgraded to 'unclear' and the manager is asked again", 0),
+        ("Confirming a booking they refused costs a bay and their trust", 1),
     ])
 
     # 4. Why the data is split
@@ -231,27 +275,37 @@ def build() -> Path:
     slide = _content_slide(prs, "The assistant in use")
     _screenshot(slide, "chat.png", "Streamlit chat client, showing the tool trace per answer.")
 
+    slide = _content_slide(prs, "The approval queue")
+    _screenshot(
+        slide,
+        "admin.png",
+        "Streamlit admin panel: briefing, findings, audit trail, and approve/reject.",
+    )
+
     slide = _content_slide(prs, "API surface")
     _screenshot(slide, "api-docs.png", "FastAPI interactive documentation at /docs.")
 
     # 8. Engineering
     slide = _content_slide(prs, "Engineering")
     _bullets(slide, Inches(0.9), Inches(1.7), Inches(11.5), Inches(5), [
-        ("200 automated tests, at least two per module, all green", 0),
-        ("Chat model and vector store are both stubbed, so the suite needs no API key", 1),
+        ("384 automated tests, at least two per module, all green", 0),
+        ("Model, vector store and notification channel are all stubbed", 1),
+        ("The suite needs no API key, no Docker and no network", 1),
         ("Guard-rail probes are assertions, not just a report line", 1),
-        ("GitHub Actions runs ruff and the full suite on every push", 0),
-        ("Two vector-store backends behind one interface", 0),
-        ("Milvus for deployment; an in-process store so tests and CI need no Docker", 1),
-        ("docker-compose for Milvus, because milvus-lite has no Windows build", 0),
+        ("Both agents degrade rather than fail", 0),
+        ("No API key means plainer briefings and a timid parser, not a dead system", 1),
+        ("A dead mail server means the panel still works, not a lost booking", 1),
+        ("Both paths are covered by tests, because the fallback is what runs at 3am", 1),
+        ("GitHub Actions runs ruff, the suite, and the evaluation on every push", 0),
     ])
 
     # 9. Next
     slide = _content_slide(prs, "Next")
     _bullets(slide, Inches(0.9), Inches(1.7), Inches(11.5), Inches(5), [
-        ("Human-in-the-loop approval UI for the pending reservations already being created", 0),
+        ("Authentication in front of the admin panel — it currently assumes a trusted operator", 0),
+        ("A scheduler for the email poll, rather than a timer the operator runs", 0),
+        ("Outbound notification to the customer, needing a contact detail we do not collect", 0),
         ("Reranking, to lift Precision@K — recall is already saturated at K=3", 0),
-        ("Persist conversation state, so threads survive a restart", 0),
         ("A real occupancy feed in place of the seeded availability table", 0),
     ])
 

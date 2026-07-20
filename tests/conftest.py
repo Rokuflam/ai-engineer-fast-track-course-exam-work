@@ -22,8 +22,12 @@ from pathlib import Path
 import pytest
 from langchain_core.embeddings import Embeddings
 
+from parking_bot.admin_agent.agent import reset_admin_agent
+from parking_bot.admin_agent.assistant import reset_admin_assistant
+from parking_bot.admin_agent.service import AdminService, reset_admin_service, set_admin_service
 from parking_bot.config import get_settings
 from parking_bot.db.database import create_schema, seed
+from parking_bot.escalation.channels import InboxChannel, reset_channel, set_channel
 from parking_bot.retrieval.documents import load_and_split
 from parking_bot.retrieval.retriever import KnowledgeBaseRetriever, reset_retriever
 from parking_bot.retrieval.vector_store import add_documents, get_vector_store, reset_memory_stores
@@ -55,23 +59,34 @@ class HashingEmbeddings(Embeddings):
         return self._embed(text)
 
 
+def _reset_singletons() -> None:
+    """Clear every process-wide cache the modules hold.
+
+    Each of these exists so production code builds an expensive thing once. In a test run they
+    would leak a database path, a channel, or a stubbed model from one test into the next.
+    """
+    get_settings.cache_clear()
+    reset_memory_stores()
+    reset_retriever()
+    reset_channel()
+    reset_admin_service()
+    reset_admin_agent()
+    reset_admin_assistant()
+
+
 @pytest.fixture(autouse=True)
 def isolated_settings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
-    """Point every test at a throwaway database and the in-process vector store."""
+    """Point every test at a throwaway database, the in-process store, and the inbox channel."""
     monkeypatch.setenv("VECTOR_STORE", "memory")
     monkeypatch.setenv("SQLITE_PATH", str(tmp_path / "parking.db"))
     monkeypatch.setenv("CHECKPOINT_PATH", str(tmp_path / "checkpoints.db"))
     monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key-not-used")
+    monkeypatch.setenv("ADMIN_CHANNEL", "inbox")
+    monkeypatch.setenv("ADMIN_CALLBACK_TOKEN", "")
 
-    get_settings.cache_clear()
-    reset_memory_stores()
-    reset_retriever()
-
+    _reset_singletons()
     yield
-
-    get_settings.cache_clear()
-    reset_memory_stores()
-    reset_retriever()
+    _reset_singletons()
 
 
 @pytest.fixture
@@ -129,3 +144,66 @@ def indexed_store(embeddings: HashingEmbeddings):
 @pytest.fixture
 def retriever(indexed_store) -> KnowledgeBaseRetriever:
     return KnowledgeBaseRetriever(indexed_store)
+
+
+# --- escalation -------------------------------------------------------------------
+
+
+class TemplateOnlyAgent:
+    """An admin agent with no model, so briefings and parsing take the deterministic path.
+
+    Tests that care about the model paths inject their own stub; everything else should not
+    depend on what a language model happens to say.
+    """
+
+    def __new__(cls):
+        from parking_bot.admin_agent.agent import AdminAgent
+
+        agent = AdminAgent(model=None)
+        agent._model_failed = True  # skip the build attempt entirely
+        return agent
+
+
+@pytest.fixture
+def inbox() -> InboxChannel:
+    """Install the in-process channel and hand it back for assertions."""
+    channel = InboxChannel()
+    set_channel(channel)
+    return channel
+
+
+@pytest.fixture
+def admin_service(seeded_file_db, inbox: InboxChannel) -> AdminService:
+    """A model-free admin service, also installed as the process default.
+
+    Installing it matters: the admin tools and the API routes reach for
+    ``get_admin_service()``, and without this they would build one that tries to talk to
+    Anthropic.
+    """
+    service = AdminService(agent=TemplateOnlyAgent(), channel=inbox)
+    set_admin_service(service)
+    return service
+
+
+@pytest.fixture
+def reservation(seeded_file_db):
+    """A pending reservation, eight hours long, starting a week from now."""
+    from datetime import UTC, datetime, timedelta
+
+    from parking_bot.db import repository as repo
+    from parking_bot.db.database import session
+    from parking_bot.db.models import ReservationRequest
+
+    start = datetime.now(UTC).replace(tzinfo=None, microsecond=0) + timedelta(days=7)
+    with session() as conn:
+        return repo.create_reservation(
+            conn,
+            ReservationRequest(
+                lot_code="RIVERSIDE",
+                first_name="Ada",
+                last_name="Lovelace",
+                plate="AB12 CDE",
+                starts_at=start,
+                ends_at=start + timedelta(hours=8),
+            ),
+        )

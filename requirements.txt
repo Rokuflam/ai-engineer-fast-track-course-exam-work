@@ -1,6 +1,7 @@
 # --- Core LLM / orchestration ---
 anthropic>=0.69.0
-langchain>=0.3.0
+# 1.x for `langchain.agents.create_agent`; AgentExecutor was removed in 1.0.
+langchain>=1.0.0
 langchain-core>=0.3.0
 langchain-anthropic>=0.3.0
 langchain-community>=0.3.0

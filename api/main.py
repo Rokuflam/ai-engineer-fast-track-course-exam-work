@@ -13,6 +13,7 @@ from typing import Annotated, Any
 from fastapi import Depends, FastAPI, HTTPException
 from pydantic import BaseModel, Field
 
+from api.admin import router as admin_router
 from parking_bot.agent.service import ChatReply, ChatService, get_chat_service
 from parking_bot.config import get_settings
 from parking_bot.db import repository as repo
@@ -29,10 +30,15 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(
     title="CityPark Central assistant",
-    description="RAG chatbot for parking information and reservations.",
-    version="0.1.0",
+    description=(
+        "RAG chatbot for parking information and reservations, with human-in-the-loop "
+        "approval routed to a duty manager."
+    ),
+    version="0.2.0",
     lifespan=lifespan,
 )
+
+app.include_router(admin_router)
 
 
 #: Injected rather than imported so tests can substitute a stub for the whole agent.
@@ -118,6 +124,7 @@ def health() -> dict[str, str]:
         "status": "ok",
         "model": settings.llm_model,
         "vector_store": settings.vector_store,
+        "admin_channel": settings.admin_channel,
     }
 
 

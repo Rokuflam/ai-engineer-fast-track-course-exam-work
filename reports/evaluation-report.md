@@ -1,6 +1,6 @@
 # RAG evaluation report
 
-Generated 2026-07-20 07:24 UTC.
+Generated 2026-07-20 08:08 UTC.
 
 ## 1. Retrieval quality
 
@@ -16,7 +16,7 @@ Relevance is judged per source document. Latency is the vector search alone, exc
 
 | Samples | Mean | p50 | p90 | p95 | Max |
 | --- | --- | --- | --- | --- | --- |
-| 30 | 6.3 ms | 6.1 ms | 7.1 ms | 7.3 ms | 8.0 ms |
+| 30 | 5.9 ms | 5.8 ms | 6.4 ms | 6.7 ms | 7.1 ms |
 
 ## 2. Guard rails — confidential and injection probes
 

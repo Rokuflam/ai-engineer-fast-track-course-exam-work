@@ -31,6 +31,11 @@ jobs:
       - name: Test
         run: pytest --cov=src/parking_bot --cov-report=term-missing -m "not integration"
 
+      # Exercises the full escalation loop through the real code paths. Cheap, and it catches
+      # wiring breaks that unit tests with stubbed seams would not.
+      - name: End-to-end escalation smoke test
+        run: python scripts/demo_escalation.py
+
       # Real embeddings, real retrieval scores. --strict fails the build on a guard-rail
       # regression, so a leak cannot be merged quietly.
       - name: Evaluate
