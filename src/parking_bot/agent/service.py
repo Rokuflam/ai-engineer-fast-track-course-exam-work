@@ -9,6 +9,8 @@ from typing import Any
 
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 
+from parking_bot.lazy import Lazy
+
 
 @dataclass
 class ToolInvocation:
@@ -40,16 +42,22 @@ class ChatService:
     """
 
     def __init__(self, graph: Any | None = None, *, model_name: str | None = None) -> None:
-        self._graph = graph
         self._model_name = model_name
+        # Built under a lock. The graph owns the checkpointer that holds every conversation
+        # thread, so two threads racing to build one would split the histories between two
+        # stores and a customer's reservation details would vanish mid-collection.
+        self._lazy: Lazy = Lazy(self._build)
+        if graph is not None:
+            self._lazy.set(graph)
+
+    def _build(self):
+        from parking_bot.agent.graph import build_graph
+
+        return build_graph(model_name=self._model_name)
 
     @property
     def graph(self):
-        if self._graph is None:
-            from parking_bot.agent.graph import build_graph
-
-            self._graph = build_graph(model_name=self._model_name)
-        return self._graph
+        return self._lazy.get()
 
     def chat(self, message: str, thread_id: str | None = None) -> ChatReply:
         thread_id = thread_id or uuid.uuid4().hex
@@ -135,11 +143,12 @@ def _tool_trace(messages: list[Any]) -> list[ToolInvocation]:
     return trace
 
 
-_default_service: ChatService | None = None
+_default_service: Lazy[ChatService] = Lazy(lambda: ChatService())
 
 
 def get_chat_service() -> ChatService:
-    global _default_service
-    if _default_service is None:
-        _default_service = ChatService()
-    return _default_service
+    return _default_service.get()
+
+
+def reset_chat_service() -> None:
+    _default_service.reset()

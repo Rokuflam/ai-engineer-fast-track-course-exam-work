@@ -25,11 +25,13 @@ from langchain_core.embeddings import Embeddings
 from parking_bot.admin_agent.agent import reset_admin_agent
 from parking_bot.admin_agent.assistant import reset_admin_assistant
 from parking_bot.admin_agent.service import AdminService, reset_admin_service, set_admin_service
+from parking_bot.agent.service import reset_chat_service
 from parking_bot.config import get_settings
 from parking_bot.db.database import create_schema, seed
 from parking_bot.escalation.channels import InboxChannel, reset_channel, set_channel
 from parking_bot.ledger.client import DirectLedgerClient, reset_ledger_client
 from parking_bot.ledger.store import LedgerStore, reset_ledger_store
+from parking_bot.orchestration.service import reset_pipeline_service
 from parking_bot.retrieval.documents import load_and_split
 from parking_bot.retrieval.retriever import KnowledgeBaseRetriever, reset_retriever
 from parking_bot.retrieval.vector_store import add_documents, get_vector_store, reset_memory_stores
@@ -81,6 +83,8 @@ def _reset_singletons() -> None:
     reset_admin_assistant()
     reset_ledger_client()
     reset_ledger_store()
+    reset_pipeline_service()
+    reset_chat_service()
 
 
 @pytest.fixture(autouse=True)
@@ -206,6 +210,69 @@ def admin_service(seeded_file_db, inbox: InboxChannel, ledger_store: LedgerStore
         ledger=DirectLedgerClient(ledger_store),
     )
     set_admin_service(service)
+    return service
+
+
+class BookingChatService:
+    """A chat service that books whenever the message mentions booking.
+
+    Stands in for the RAG agent in pipeline tests: the orchestration cares only that a turn
+    either did or did not produce a reservation, and driving a real model to reach that state
+    would make these tests slow and non-deterministic.
+    """
+
+    def __init__(self, seeded_file_db=None) -> None:
+        self.calls: list[tuple[str, str | None]] = []
+
+    def chat(self, message: str, thread_id: str | None = None):
+        from datetime import datetime, timedelta
+
+        from parking_bot.agent.service import ChatReply, ToolInvocation
+        from parking_bot.agent.tools import submit_reservation
+
+        self.calls.append((message, thread_id))
+
+        if "book" not in message.lower():
+            return ChatReply(
+                reply="Riverside is open 24 hours a day.",
+                thread_id=thread_id or "t",
+                latency_ms=1.0,
+            )
+
+        start = datetime.now().replace(microsecond=0) + timedelta(days=7)
+        output = submit_reservation.invoke(
+            {
+                "site": "Riverside",
+                "first_name": "Ada",
+                "last_name": "Lovelace",
+                "plate": "AB12 CDE",
+                "starts_at": start.isoformat(timespec="minutes"),
+                "ends_at": (start + timedelta(hours=8)).isoformat(timespec="minutes"),
+            }
+        )
+        return ChatReply(
+            reply="Submitted for review.",
+            thread_id=thread_id or "t",
+            latency_ms=1.0,
+            tools_used=[ToolInvocation("submit_reservation", {}, output)],
+        )
+
+    def history(self, thread_id: str):
+        return []
+
+
+@pytest.fixture
+def booking_chat(seeded_file_db) -> BookingChatService:
+    return BookingChatService()
+
+
+@pytest.fixture
+def pipeline_service(admin_service, booking_chat: BookingChatService):
+    """The unified pipeline, wired to stubs for the model and the channel."""
+    from parking_bot.orchestration.service import PipelineService, set_pipeline_service
+
+    service = PipelineService(chat_service=booking_chat, admin_service=admin_service)
+    set_pipeline_service(service)
     return service
 
 

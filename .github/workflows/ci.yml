@@ -60,9 +60,14 @@ jobs:
           pip install sentence-transformers langchain-huggingface
           python -m parking_bot.evaluation.run_eval --strict
 
-      - name: Upload evaluation report
+      # A short run: enough to catch a regression that makes a component fail under
+      # concurrency, without turning CI into a benchmark suite. Non-zero exit on any failure.
+      - name: Load test
+        run: python -m parking_bot.evaluation.load_test --iterations 40 --workers 4
+
+      - name: Upload reports
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: evaluation-report
-          path: reports/evaluation-report.md
+          name: reports
+          path: reports/

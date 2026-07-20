@@ -9,7 +9,11 @@ reservation is submitted it escalates to an **administrator agent**, which check
 against capacity and policy, briefs a human duty manager over their channel of choice, reads
 their reply, and applies the decision — closing the loop back to the customer.
 
-**Status:** Tasks 1, 2 and 3 complete.
+**Status:** All four tasks complete.
+
+📐 [Architecture](docs/ARCHITECTURE.md) · 🚀 [Setup and deployment](docs/DEPLOYMENT.md) ·
+📊 [Evaluation report](reports/evaluation-report.md) ·
+⚡ [Load test report](reports/load-test-report.md)
 
 - **Task 1** — RAG architecture, vector database, hybrid static/dynamic data split,
   interactive information and reservation flows, guard rails, evaluation report.
@@ -18,6 +22,8 @@ their reply, and applies the decision — closing the loop back to the customer.
 - **Task 3** — an MCP server that records approved reservations to a text file, integrated
   with both agents, with path confinement, injection-proof formatting, durable idempotent
   writes, and an authenticated HTTP transport.
+- **Task 4** — all three stages orchestrated as one LangGraph pipeline that genuinely
+  *suspends* at the approval step, plus load tests per component and full documentation.
 
 See the whole loop run in about a second, with no API key and no network:
 
@@ -42,6 +48,84 @@ excluding the LLM call). Guard-rail probes 8/8 passed; redaction cases 6/6 passe
 Precision falls as K rises because most questions are answered by a single document — at K=5,
 four of the five results are necessarily irrelevant. Recall is the metric that matters for a
 RAG feed, and it saturates at K=3, which is why the retriever defaults to K=4.
+
+### Load
+
+From `reports/load-test-report.md` — 200 operations per suite, 4 concurrent workers:
+
+| Suite | Throughput | p50 | p95 | Failures |
+| --- | --- | --- | --- | --- |
+| Chatbot turn (retrieval + guard rails) | 37.5/s | 89 ms | 259 ms | 0 |
+| Approval (escalate + decide + ledger) | 13.7/s | 203 ms | 577 ms | 0 |
+| Ledger write | 53.6/s | 72 ms | 82 ms | 0 |
+| Full pipeline (all three stages) | 10.5/s | 300 ms | 967 ms | 0 |
+
+**The model is stubbed on purpose.** With a real Claude call in the loop, every number would be
+dominated by network latency and would describe Anthropic's infrastructure rather than this
+system. What is measured is what we control: retrieval, guard rails, SQL, the escalation
+hand-off, the MCP write path, and the graph machinery.
+
+The ledger suite also *validates its own output* — a benchmark that never checks what it wrote
+is only measuring how fast it can be wrong. Approval is the slowest component and is
+SQLite-write-bound; that is the first thing to move to Postgres at scale.
+
+**The load test earned its place immediately** by finding a concurrency bug: four threads each
+built their own pipeline with its own checkpointer, so a thread that paused for approval on one
+graph asked a different graph whether it was paused and was told no. Fixed with double-checked
+locking (`parking_bot.lazy.Lazy`) and pinned by a regression test.
+
+## The orchestrated pipeline
+
+All three stages are one LangGraph `StateGraph`. `GET /pipeline/graph` renders this from the
+compiled graph, so it cannot drift from what is running:
+
+```mermaid
+graph TD;
+	__start__([__start__]):::first
+	converse(converse)
+	escalate(escalate)
+	await_decision(await_decision)
+	record(record)
+	__end__([__end__]):::last
+	__start__ --> converse;
+	converse -.-> __end__;
+	converse -.-> escalate;
+	escalate -.-> __end__;
+	escalate -.-> await_decision;
+	await_decision -.-> __end__;
+	await_decision -.-> record;
+	record --> __end__;
+	classDef default fill:#f2f0ff,line-height:1.2
+	classDef first fill-opacity:0
+	classDef last fill:#bfb6fc
+```
+
+| Node | Stage | What it does |
+| --- | --- | --- |
+| `converse` | 1 | Runs the RAG agent. Records a reservation if the turn produced one. |
+| `escalate` | 2a | Raises the approval request; sends it over the configured channel. |
+| `await_decision` | 2b | `interrupt()` — the graph **suspends** and is checkpointed. |
+| `record` | 3 | Applies the decision, writes the ledger via MCP, notifies the customer. |
+
+**The pause is a real suspension, not a blocked thread.** `interrupt()` checkpoints the
+workflow and returns, so an approval that takes a human three hours costs nothing while it
+waits, survives a restart, and can be resolved by whichever channel the manager reaches for —
+the panel, an email reply, or the REST callback all resume the same thread.
+
+```bash
+curl -X POST localhost:8000/pipeline/chat \
+  -d '{"message": "book me a space tomorrow 9-5", "thread_id": "demo"}'
+# → {"stage": "awaiting_approval", "interrupt_payload": {...}}
+
+curl -X POST localhost:8000/pipeline/demo/decision \
+  -d '{"decision": "approved", "note": "bay 3B", "decided_by": "Dana"}'
+# → {"stage": "complete", "state": {"ledger_written": true, ...}}
+```
+
+The pipeline **composes** the existing components rather than replacing them. The customer
+agent is still its own graph with its own guard rails; the admin service still owns what a
+decision means; the MCP server still owns the file. Running them together changes none of their
+behaviour, which is what makes both entry points safe to use.
 
 ## Architecture
 
@@ -456,23 +540,28 @@ src/parking_bot/
                            conversational assistant, orchestration service
   escalation/              models, persistence, audit trail, and the channel implementations
   ledger/                  entry validation, the append-only store, file locking, MCP clients
-  evaluation/              golden datasets, metrics, harness
+  orchestration/           ORCHESTRATION — pipeline state, nodes, the unified graph, facade
+  lazy.py                  thread-safe lazy initialisation (see the concurrency note above)
+  evaluation/              golden datasets, retrieval metrics, evaluation and load harnesses
 mcp_server/server.py       MCP SERVER — FastMCP tools over stdio or streamable HTTP
 mcp_server/security.py     bearer-token auth and rate limiting for the HTTP transport
 api/main.py                customer-facing FastAPI application
 api/admin.py               administrator routes, split out for their security posture
+api/pipeline.py            the orchestrated pipeline: run, inspect, resume
 ui/app.py                  Streamlit customer chat
 ui/admin.py                Streamlit approval queue, assistant, and ledger status
 scripts/bootstrap.py       one-shot data setup
 scripts/demo_escalation.py end-to-end walkthrough, no API key needed
 scripts/build_presentation.py   generates docs/*.pptx from the evaluation report
-tests/                     515 tests, 2+ per module
+docs/ARCHITECTURE.md       how it fits together, and why each piece is that shape
+docs/DEPLOYMENT.md         setup, configuration, operations, troubleshooting
+tests/                     606 tests, 2+ per module
 ```
 
 ## Testing
 
 ```bash
-pytest                     # 515 tests, no API key, no Docker, no network
+pytest                     # 606 tests, no API key, no Docker, no network
 pytest --cov=src/parking_bot --cov-report=term-missing
 ruff check .
 ```
@@ -500,12 +589,17 @@ a scrubbed environment. Every unit-level test passed while the file went to the 
 
 1. `ruff check .`
 2. The full test suite against `VECTOR_STORE=memory`, with coverage
-3. `scripts/demo_escalation.py` — the escalation loop through the real code paths, which
-   catches wiring breaks that unit tests with stubbed seams would not
-4. The key-free evaluation suites with `--strict`, so a guard-rail regression fails the build
+3. `scripts/demo_escalation.py` — the escalation loop through the real code paths, including
+   spawning the real MCP server, which catches wiring breaks that stubbed seams would not
+4. A ledger-format assertion, so the specified entry layout cannot silently change
+5. The key-free evaluation suites with `--strict`, so a guard-rail regression fails the build
+6. A short load test, so a concurrency regression fails the build too
 
 ## Artefacts
 
+- [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) — how it fits together and why
+- [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md) — setup, configuration, operations, troubleshooting
+- `reports/load-test-report.md` — generated per-component performance report
 - `reports/evaluation-report.md` — generated evaluation report
 - `docs/CityPark-Central-assistant.pptx` — solution deck; rebuild with
   `python scripts/build_presentation.py`. Drop images into `docs/screenshots/` as `chat.png`,

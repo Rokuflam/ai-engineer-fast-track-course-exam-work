@@ -180,6 +180,20 @@ def build() -> Path:
         ("Staff contact details, door codes, revenue, margins, corporate discounts", 1),
     ])
 
+    # 2b. The orchestrated pipeline
+    slide = _content_slide(prs, "One pipeline, three stages")
+    _bullets(slide, Inches(0.9), Inches(1.7), Inches(11.5), Inches(5), [
+        ("All three stages are a single LangGraph StateGraph", 0),
+        ("converse -> escalate -> await_decision -> record", 1),
+        ("GET /pipeline/graph renders the diagram from the compiled graph", 1),
+        ("The pause is a real suspension, not a blocked thread", 0),
+        ("interrupt() checkpoints the workflow and returns; nothing is held in memory", 1),
+        ("A three-hour approval costs nothing while it waits and survives a restart", 1),
+        ("Panel, email reply or REST callback all resume the same thread", 1),
+        ("The pipeline composes the components rather than replacing them", 0),
+        ("Each agent keeps its own graph, guard rails and behaviour; both entry points work", 1),
+    ])
+
     # 3. Architecture
     slide = _content_slide(prs, "Architecture — two agents")
     _bullets(slide, Inches(0.9), Inches(1.7), Inches(11.5), Inches(5), [
@@ -322,7 +336,7 @@ def build() -> Path:
     # 8. Engineering
     slide = _content_slide(prs, "Engineering")
     _bullets(slide, Inches(0.9), Inches(1.7), Inches(11.5), Inches(5), [
-        ("515 automated tests, at least two per module, all green", 0),
+        ("606 automated tests, at least two per module, all green", 0),
         ("Model, vector store and notification channel are all stubbed", 1),
         ("The suite needs no API key, no Docker and no network", 1),
         ("One test deliberately does not stub: it spawns the real MCP server", 1),
@@ -332,6 +346,21 @@ def build() -> Path:
         ("A dead mail server means the panel still works, not a lost booking", 1),
         ("A dead ledger means a retry queue, not an approval that gets rolled back", 1),
         ("GitHub Actions runs ruff, the suite, the demo, and the evaluation", 0),
+    ])
+
+    # 8b. Load testing
+    slide = _content_slide(prs, "Load testing")
+    _bullets(slide, Inches(0.9), Inches(1.7), Inches(11.5), Inches(5), [
+        ("Per-component measurement: chatbot, approval, ledger, and the full pipeline", 0),
+        ("The model is stubbed on purpose", 0),
+        ("A real Claude call would make every number describe Anthropic's network", 1),
+        ("What is measured is what we control: retrieval, SQL, MCP, the graph itself", 1),
+        ("The ledger suite validates its own output", 0),
+        ("A benchmark that never checks what it wrote measures how fast it can be wrong", 1),
+        ("It earned its place immediately by finding a concurrency bug", 0),
+        ("Four threads each built their own pipeline, each with its own checkpointer", 1),
+        ("A thread that paused on one graph asked another if it was paused: told no", 1),
+        ("Fixed with double-checked locking and pinned by a regression test", 1),
     ])
 
     # 9. Next
