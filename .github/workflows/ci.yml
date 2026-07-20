@@ -23,9 +23,24 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements-dev.txt
+          pip install -e .          # puts parking_bot on the path for `python -m`
 
       - name: Lint
         run: ruff check .
 
       - name: Test
         run: pytest --cov=src/parking_bot --cov-report=term-missing -m "not integration"
+
+      # Real embeddings, real retrieval scores. --strict fails the build on a guard-rail
+      # regression, so a leak cannot be merged quietly.
+      - name: Evaluate
+        run: |
+          pip install sentence-transformers langchain-huggingface
+          python -m parking_bot.evaluation.run_eval --strict
+
+      - name: Upload evaluation report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: evaluation-report
+          path: reports/evaluation-report.md

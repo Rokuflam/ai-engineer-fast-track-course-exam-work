@@ -25,6 +25,8 @@ class Settings(BaseSettings):
     llm_model: str = "claude-opus-4-8"
     llm_max_tokens: int = 4096
     llm_effort: Literal["low", "medium", "high", "xhigh", "max"] = "high"
+    # "disabled" keeps the interactive assistant fast; "adaptive" trades latency for depth.
+    llm_thinking: Literal["disabled", "adaptive"] = "disabled"
 
     # --- Embeddings ---
     embedding_model: str = "sentence-transformers/all-MiniLM-L6-v2"

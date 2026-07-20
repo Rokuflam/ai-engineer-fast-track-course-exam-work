@@ -1,0 +1,131 @@
+"""Shared fixtures.
+
+The suite never loads the real sentence-transformers model. Doing so would make every run
+download ~90 MB and take seconds per test, and would tie CI to network access. In its place is
+a deterministic hashed bag-of-words embedding: it is not semantic, but it *is* lexical, so
+documents that share vocabulary with a query really do rank higher. That is enough to exercise
+ranking, clearance filtering, and over-fetch, which is what these tests are about.
+
+Retrieval *quality* is a different question and is measured with the real model by
+``python -m parking_bot.evaluation.run_eval``.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import math
+import re
+import sqlite3
+from collections.abc import Iterator
+from pathlib import Path
+
+import pytest
+from langchain_core.embeddings import Embeddings
+
+from parking_bot.config import get_settings
+from parking_bot.db.database import create_schema, seed
+from parking_bot.retrieval.documents import load_and_split
+from parking_bot.retrieval.retriever import KnowledgeBaseRetriever, reset_retriever
+from parking_bot.retrieval.vector_store import add_documents, get_vector_store, reset_memory_stores
+
+_TOKEN_RE = re.compile(r"[a-z0-9]+")
+_DIMENSIONS = 512
+
+
+class HashingEmbeddings(Embeddings):
+    """Deterministic hashed bag-of-words vectors. No model, no network, no randomness."""
+
+    def __init__(self, dimensions: int = _DIMENSIONS) -> None:
+        self.dimensions = dimensions
+
+    def _embed(self, text: str) -> list[float]:
+        vector = [0.0] * self.dimensions
+        for token in _TOKEN_RE.findall(text.lower()):
+            digest = hashlib.blake2b(token.encode(), digest_size=8).digest()
+            index = int.from_bytes(digest[:4], "big") % self.dimensions
+            sign = 1.0 if digest[4] % 2 == 0 else -1.0
+            vector[index] += sign
+        norm = math.sqrt(sum(value * value for value in vector))
+        return [value / norm for value in vector] if norm else vector
+
+    def embed_documents(self, texts: list[str]) -> list[list[float]]:
+        return [self._embed(text) for text in texts]
+
+    def embed_query(self, text: str) -> list[float]:
+        return self._embed(text)
+
+
+@pytest.fixture(autouse=True)
+def isolated_settings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """Point every test at a throwaway database and the in-process vector store."""
+    monkeypatch.setenv("VECTOR_STORE", "memory")
+    monkeypatch.setenv("SQLITE_PATH", str(tmp_path / "parking.db"))
+    monkeypatch.setenv("CHECKPOINT_PATH", str(tmp_path / "checkpoints.db"))
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key-not-used")
+
+    get_settings.cache_clear()
+    reset_memory_stores()
+    reset_retriever()
+
+    yield
+
+    get_settings.cache_clear()
+    reset_memory_stores()
+    reset_retriever()
+
+
+@pytest.fixture
+def embeddings() -> HashingEmbeddings:
+    return HashingEmbeddings()
+
+
+@pytest.fixture
+def conn() -> Iterator[sqlite3.Connection]:
+    """An in-memory database with the schema created and reference data loaded."""
+    connection = sqlite3.connect(":memory:")
+    connection.row_factory = sqlite3.Row
+    connection.execute("PRAGMA foreign_keys = ON")
+    create_schema(connection)
+    seed(connection)
+    connection.commit()
+    try:
+        yield connection
+    finally:
+        connection.close()
+
+
+@pytest.fixture
+def empty_conn() -> Iterator[sqlite3.Connection]:
+    """Schema only, no reference data."""
+    connection = sqlite3.connect(":memory:")
+    connection.row_factory = sqlite3.Row
+    connection.execute("PRAGMA foreign_keys = ON")
+    create_schema(connection)
+    connection.commit()
+    try:
+        yield connection
+    finally:
+        connection.close()
+
+
+@pytest.fixture
+def seeded_file_db(tmp_path: Path) -> Path:
+    """A file-backed database, for code paths that open their own connection."""
+    from parking_bot.db.database import init_db
+
+    init_db()
+    return get_settings().sqlite_path
+
+
+@pytest.fixture
+def indexed_store(embeddings: HashingEmbeddings):
+    """An in-process vector store holding the whole corpus, internal documents included."""
+    store = get_vector_store(backend="memory", collection="test", embeddings=embeddings,
+                             drop_old=True)
+    add_documents(store, load_and_split())
+    return store
+
+
+@pytest.fixture
+def retriever(indexed_store) -> KnowledgeBaseRetriever:
+    return KnowledgeBaseRetriever(indexed_store)

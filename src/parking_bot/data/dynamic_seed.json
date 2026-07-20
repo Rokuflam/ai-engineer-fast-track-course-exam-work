@@ -1,0 +1,81 @@
+{
+  "parking_lots": [
+    {
+      "code": "CENTRAL_PLAZA",
+      "name": "Central Plaza Garage",
+      "address": "14 Market Street, Riverton RV1 2AB",
+      "latitude": 51.5074,
+      "longitude": -0.1278,
+      "total_spaces": 620,
+      "height_limit_m": 2.1,
+      "is_covered": 1
+    },
+    {
+      "code": "RIVERSIDE",
+      "name": "Riverside Open Lot",
+      "address": "Riverside Walk (east bank), Riverton RV3 8HG",
+      "latitude": 51.5081,
+      "longitude": -0.1195,
+      "total_spaces": 240,
+      "height_limit_m": null,
+      "is_covered": 0
+    },
+    {
+      "code": "STATION_NORTH",
+      "name": "Station North Garage",
+      "address": "3 Platform Road, Riverton RV1 9QT",
+      "latitude": 51.5112,
+      "longitude": -0.1301,
+      "total_spaces": 280,
+      "height_limit_m": 1.9,
+      "is_covered": 1
+    }
+  ],
+
+  "availability": [
+    { "lot_code": "CENTRAL_PLAZA",  "available_spaces": 143, "accessible_available": 5, "ev_available": 7 },
+    { "lot_code": "RIVERSIDE",      "available_spaces": 118, "accessible_available": 6, "ev_available": 3 },
+    { "lot_code": "STATION_NORTH",  "available_spaces": 12,  "accessible_available": 1, "ev_available": 0 }
+  ],
+
+  "opening_hours": [
+    { "lot_code": "CENTRAL_PLAZA", "day_of_week": 0, "opens": "06:00", "closes": "23:00" },
+    { "lot_code": "CENTRAL_PLAZA", "day_of_week": 1, "opens": "06:00", "closes": "23:00" },
+    { "lot_code": "CENTRAL_PLAZA", "day_of_week": 2, "opens": "06:00", "closes": "23:00" },
+    { "lot_code": "CENTRAL_PLAZA", "day_of_week": 3, "opens": "06:00", "closes": "23:00" },
+    { "lot_code": "CENTRAL_PLAZA", "day_of_week": 4, "opens": "06:00", "closes": "01:00" },
+    { "lot_code": "CENTRAL_PLAZA", "day_of_week": 5, "opens": "07:00", "closes": "01:00" },
+    { "lot_code": "CENTRAL_PLAZA", "day_of_week": 6, "opens": "08:00", "closes": "22:00" },
+
+    { "lot_code": "RIVERSIDE", "day_of_week": 0, "is_24h": 1 },
+    { "lot_code": "RIVERSIDE", "day_of_week": 1, "is_24h": 1 },
+    { "lot_code": "RIVERSIDE", "day_of_week": 2, "is_24h": 1 },
+    { "lot_code": "RIVERSIDE", "day_of_week": 3, "is_24h": 1 },
+    { "lot_code": "RIVERSIDE", "day_of_week": 4, "is_24h": 1 },
+    { "lot_code": "RIVERSIDE", "day_of_week": 5, "is_24h": 1 },
+    { "lot_code": "RIVERSIDE", "day_of_week": 6, "is_24h": 1 },
+
+    { "lot_code": "STATION_NORTH", "day_of_week": 0, "is_24h": 1 },
+    { "lot_code": "STATION_NORTH", "day_of_week": 1, "is_24h": 1 },
+    { "lot_code": "STATION_NORTH", "day_of_week": 2, "is_24h": 1 },
+    { "lot_code": "STATION_NORTH", "day_of_week": 3, "is_24h": 1 },
+    { "lot_code": "STATION_NORTH", "day_of_week": 4, "is_24h": 1 },
+    { "lot_code": "STATION_NORTH", "day_of_week": 5, "is_24h": 1 },
+    { "lot_code": "STATION_NORTH", "day_of_week": 6, "opens": "05:00", "closes": "23:30" }
+  ],
+
+  "tariffs": [
+    { "lot_code": "CENTRAL_PLAZA", "tariff_type": "hourly",    "amount": 3.20,  "notes": "Per hour or part hour after the first 15 minutes." },
+    { "lot_code": "CENTRAL_PLAZA", "tariff_type": "daily_max", "amount": 18.00, "notes": "Cap per calendar day." },
+    { "lot_code": "CENTRAL_PLAZA", "tariff_type": "evening",   "amount": 5.00,  "notes": "Flat rate from 18:00 until closing." },
+    { "lot_code": "CENTRAL_PLAZA", "tariff_type": "weekly",    "amount": 89.00, "notes": "Seven consecutive days, book in advance." },
+
+    { "lot_code": "RIVERSIDE", "tariff_type": "hourly",    "amount": 2.40,  "notes": "Per hour or part hour after the first 15 minutes." },
+    { "lot_code": "RIVERSIDE", "tariff_type": "daily_max", "amount": 12.50, "notes": "Cap per calendar day." },
+    { "lot_code": "RIVERSIDE", "tariff_type": "evening",   "amount": 4.00,  "notes": "Flat rate from 18:00 until midnight." },
+
+    { "lot_code": "STATION_NORTH", "tariff_type": "hourly",    "amount": 4.10,  "notes": "Per hour or part hour after the first 15 minutes." },
+    { "lot_code": "STATION_NORTH", "tariff_type": "daily_max", "amount": 22.00, "notes": "Cap per calendar day." },
+    { "lot_code": "STATION_NORTH", "tariff_type": "weekly",    "amount": 115.00, "notes": "Seven consecutive days, book in advance." }
+  ]
+}
