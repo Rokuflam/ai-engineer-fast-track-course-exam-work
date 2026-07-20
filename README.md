@@ -9,12 +9,15 @@ reservation is submitted it escalates to an **administrator agent**, which check
 against capacity and policy, briefs a human duty manager over their channel of choice, reads
 their reply, and applies the decision — closing the loop back to the customer.
 
-**Status:** Tasks 1 and 2 complete.
+**Status:** Tasks 1, 2 and 3 complete.
 
 - **Task 1** — RAG architecture, vector database, hybrid static/dynamic data split,
   interactive information and reservation flows, guard rails, evaluation report.
 - **Task 2** — second agent, human-in-the-loop approval, three notification channels
   (in-app, email, REST), bidirectional agent-to-agent communication with an audit trail.
+- **Task 3** — an MCP server that records approved reservations to a text file, integrated
+  with both agents, with path confinement, injection-proof formatting, durable idempotent
+  writes, and an authenticated HTTP transport.
 
 See the whole loop run in about a second, with no API key and no network:
 
@@ -100,6 +103,50 @@ tool that fits it:
 Both model paths degrade to deterministic fallbacks. Losing the API key means plainer
 briefings and a timid keyword parser, not a system that cannot escalate.
 
+### The MCP ledger server
+
+Once the administrator approves, the reservation is written to a text file by an **MCP server**
+(`mcp_server/`), built on the official Python SDK's `FastMCP`. The entry format is the one the
+brief specifies:
+
+```
+Name | Car Number | Reservation Period | Approval Time
+Ada Lovelace | AB12 CDE | 2026-07-27 21:39 to 2026-07-28 05:39 | 2026-07-20 18:39:15 UTC
+```
+
+| Tool | Purpose |
+| --- | --- |
+| `record_confirmed_reservation` | Append an approved reservation. Idempotent on the reference. |
+| `read_ledger` | Read recent entries |
+| `is_recorded` | Check whether a reference is already written |
+| `ledger_stats` | Entry count, size, last write, rotated files |
+
+**Why MCP rather than a file-writing function.** The caller sends a validated reservation, not
+a path and some bytes. Path traversal and delimiter injection are not things a caller can
+express, because the tool signature has no path in it. That the server is a separate process
+is the point of the exercise; `LEDGER_BACKEND=direct` is the fallback the brief allows for, and
+it calls the same store with the same guarantees minus the process boundary.
+
+```bash
+python -m mcp_server.server                    # stdio (default)
+python -m mcp_server.server --transport http   # streamable HTTP, needs MCP_AUTH_TOKEN
+```
+
+It is a standard MCP server, so it also works in any MCP client — for example in Claude
+Desktop:
+
+```json
+{
+  "mcpServers": {
+    "parking-ledger": {
+      "command": "python",
+      "args": ["-m", "mcp_server.server"],
+      "env": { "LEDGER_PATH": "/srv/parking/ledger.txt" }
+    }
+  }
+}
+```
+
 ### How the two agents communicate
 
 They never call each other. They meet in the database:
@@ -118,6 +165,9 @@ administrator ──reply or button──> resolve()
                                       └ store.queue_customer_notification()
 
 customer agent ──check_reservation──> drains the notification queue
+
+                    on approval ──> MCP: record_confirmed_reservation
+                                       └ ledger file (Name | Car | Period | Approved)
 ```
 
 Putting the hand-off in SQL rather than in memory means an escalation survives a restart, can
@@ -190,6 +240,10 @@ docker compose up -d              # Milvus on localhost:19530
 python scripts/bootstrap.py       # create + seed SQLite, build the vector index
 ```
 
+The MCP ledger server needs no separate start-up: with the default `LEDGER_BACKEND=stdio` the
+API spawns it as a child process on first use. Run it standalone only if you want the HTTP
+transport, or to register it in another MCP client.
+
 No Docker? Set `VECTOR_STORE=memory` in `.env` and run `python scripts/bootstrap.py`. The
 in-process backend implements the same interface; the index is rebuilt per process.
 
@@ -248,6 +302,9 @@ what lets a reservation be collected across several turns.
 | `POST` | `/admin/callback` | Inbound REST decisions; requires `X-Admin-Token` |
 | `POST` | `/admin/poll` | Drain email replies; no-op for push channels |
 | `POST` | `/admin/assistant` | Ask the administrator's assistant about the queue |
+| `GET` | `/admin/ledger/health` | Whether the MCP ledger server is reachable |
+| `GET` | `/admin/ledger/pending` | Approved reservations not yet written to the ledger |
+| `POST` | `/admin/ledger/retry` | Re-attempt outstanding writes (idempotent) |
 
 ### Configuring a channel
 
@@ -293,6 +350,26 @@ Then, in the admin panel: approve or reject it, optionally with a note. Ask the 
 
 In the panel's assistant sidebar: *"why was AR-… flagged?"*, *"how busy is Riverside that
 week?"*, *"has that vehicle booked before?"*
+
+## Securing the ledger server
+
+The brief asks for a server that is secure and resistant to unauthorised access. Concretely:
+
+| Concern | What it does |
+| --- | --- |
+| **Delimiter injection** | `\|` is structurally significant, so a customer named `Ada \| ZZ99 ZZZ \| forever` could otherwise forge an entry. Names are NFKC-normalised (folding the full-width `｜` to a plain one) and rejected if they contain the separator, control characters, bidi overrides, or zero-width characters. Whitespace-like separators collapse to spaces. |
+| **Path traversal** | The store resolves every path and refuses anything outside `LEDGER_ROOT`. `resolve()` follows symlinks, so a link planted inside the directory is caught too. The MCP tool takes no path at all. |
+| **Unauthorised access** | The HTTP transport **refuses to start** without `MCP_AUTH_TOKEN`. Tokens are compared with `secrets.compare_digest`, and rejections never say *why* — distinguishing "no header" from "wrong token" tells an attacker which half they got right. |
+| **Abuse** | A sliding-window rate limit per client, outside the token check so unauthenticated floods are dropped before touching the secret. `/health` is exempt so liveness keeps working under throttling. |
+| **Concurrent writers** | An OS-level lock (`fcntl` on POSIX, `msvcrt` on Windows) plus a process-local lock, since writers may be separate processes. Appends use `O_APPEND`. |
+| **Durability** | `flush` then `fsync` before returning. A reservation the customer was told about must not vanish in a power cut. |
+| **Idempotency** | Writes are deduplicated on the reservation reference via a sidecar index, so retrying after a timeout is safe. |
+| **Unbounded growth** | Rotates past `LEDGER_MAX_BYTES`; the index rotates with it, and collisions within the same second get a counter suffix. |
+
+**Reliability.** A ledger outage never undoes an approval. The manager approved it and the
+customer was told — both stay true. The failure is recorded against the request, the admin
+panel shows the backlog, and `POST /admin/ledger/retry` re-attempts it. Because writes are
+idempotent, retrying something already written is a no-op.
 
 ## Guard rails
 
@@ -378,21 +455,24 @@ src/parking_bot/
   admin_agent/             ADMIN AGENT — risk checks, briefing/decision chains, tools,
                            conversational assistant, orchestration service
   escalation/              models, persistence, audit trail, and the channel implementations
+  ledger/                  entry validation, the append-only store, file locking, MCP clients
   evaluation/              golden datasets, metrics, harness
+mcp_server/server.py       MCP SERVER — FastMCP tools over stdio or streamable HTTP
+mcp_server/security.py     bearer-token auth and rate limiting for the HTTP transport
 api/main.py                customer-facing FastAPI application
 api/admin.py               administrator routes, split out for their security posture
 ui/app.py                  Streamlit customer chat
-ui/admin.py                Streamlit approval queue and assistant
+ui/admin.py                Streamlit approval queue, assistant, and ledger status
 scripts/bootstrap.py       one-shot data setup
 scripts/demo_escalation.py end-to-end walkthrough, no API key needed
 scripts/build_presentation.py   generates docs/*.pptx from the evaluation report
-tests/                     384 tests, 2+ per module
+tests/                     515 tests, 2+ per module
 ```
 
 ## Testing
 
 ```bash
-pytest                     # 384 tests, no API key, no Docker, no network
+pytest                     # 515 tests, no API key, no Docker, no network
 pytest --cov=src/parking_bot --cov-report=term-missing
 ruff check .
 ```
@@ -407,6 +487,12 @@ harness.
 The admin agent is tested on both paths: the model path with a stub `Runnable`, and the
 fallback path with the model deliberately unavailable, because the fallback is what runs when
 the API key expires at 3am.
+
+One test deliberately does *not* stub its seam. `tests/test_mcp_integration.py` spawns the real
+MCP server, speaks the real protocol over stdio, and reads the file it wrote. It costs a couple
+of seconds and it earned them: it caught a bug where the child process silently wrote to its
+*default* ledger path instead of the configured one, because the MCP SDK gives child processes
+a scrubbed environment. Every unit-level test passed while the file went to the wrong place.
 
 ## CI
 
@@ -423,14 +509,18 @@ the API key expires at 3am.
 - `reports/evaluation-report.md` — generated evaluation report
 - `docs/CityPark-Central-assistant.pptx` — solution deck; rebuild with
   `python scripts/build_presentation.py`. Drop images into `docs/screenshots/` as `chat.png`,
-  `admin.png` and `api-docs.png` and they are embedded on the next build.
+  `admin.png`, `ledger.png` and `api-docs.png` and they are embedded on the next build.
 
 ## Known limitations
 
 - Conversation state is held in process (`MemorySaver`), so threads do not survive an API
   restart. Escalations and decisions *are* durable — they live in SQL. Swappable for a SQLite
   checkpointer.
-- Email replies need `POST /admin/poll` on a timer; there is no built-in scheduler.
+- Email replies need `POST /admin/poll` on a timer; there is no built-in scheduler. The same
+  applies to `POST /admin/ledger/retry`, though the admin panel exposes a button for it.
+- The ledger's rate limiter is per process and in memory. For a single node that is
+  proportionate; more than one would want a shared counter rather than a bigger version of it.
+- Rotated ledger files are kept indefinitely. There is no archival or retention policy.
 - Availability is a seeded table, not a live occupancy feed.
 - The customer learns of a decision when they next ask. There is no outbound push to the
   customer — that would need a contact detail the reservation flow does not currently collect.

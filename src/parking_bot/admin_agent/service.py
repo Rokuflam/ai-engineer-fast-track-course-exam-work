@@ -27,7 +27,9 @@ from __future__ import annotations
 import logging
 import sqlite3
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
+
+from pydantic import ValidationError
 
 from parking_bot.admin_agent.agent import (
     AdminAgent,
@@ -49,6 +51,8 @@ from parking_bot.escalation.models import (
     ChannelMessage,
     RiskAssessment,
 )
+from parking_bot.ledger.client import LedgerClient, LedgerUnavailableError, get_ledger_client
+from parking_bot.ledger.models import LedgerEntry, LedgerResult
 
 logger = logging.getLogger(__name__)
 
@@ -82,10 +86,15 @@ class Resolution:
     decision: AdminDecision
     reservation_status: str | None = None
     customer_message: str | None = None
+    ledger: LedgerResult | None = None
 
     @property
     def applied(self) -> bool:
         return self.reservation_status is not None
+
+    @property
+    def recorded_in_ledger(self) -> bool:
+        return self.ledger is not None and (self.ledger.written or self.ledger.duplicate)
 
 
 class AdminService:
@@ -96,9 +105,11 @@ class AdminService:
         *,
         agent: AdminAgent | None = None,
         channel: NotificationChannel | None = None,
+        ledger: LedgerClient | None = None,
     ) -> None:
         self._agent = agent
         self._channel = channel
+        self._ledger = ledger
 
     @property
     def agent(self) -> AdminAgent:
@@ -111,6 +122,12 @@ class AdminService:
         if self._channel is None:
             self._channel = get_channel()
         return self._channel
+
+    @property
+    def ledger(self) -> LedgerClient:
+        if self._ledger is None:
+            self._ledger = get_ledger_client()
+        return self._ledger
 
     # --- escalation ------------------------------------------------------------------
 
@@ -304,12 +321,110 @@ class AdminService:
                 detail=reservation.reference,
             )
 
+        ledger = None
+        if decision.decision == "approved":
+            ledger = self._write_to_ledger(request_id, reservation, request.decided_at)
+
         return Resolution(
             request=request,
             decision=decision,
             reservation_status=reservation_status,
             customer_message=message,
+            ledger=ledger,
         )
+
+    # --- ledger ------------------------------------------------------------------------
+
+    def _write_to_ledger(
+        self, request_id: str, reservation: Reservation, decided_at: datetime | None
+    ) -> LedgerResult | None:
+        """Record a confirmed reservation via the MCP server.
+
+        A failure here never undoes the approval. The manager approved it, the customer has
+        been told, and the reservation is confirmed -- all of which is true whether or not a
+        line reached a text file. The failure is recorded instead, and
+        :meth:`retry_pending_ledger_writes` picks it up.
+        """
+        try:
+            entry = LedgerEntry(
+                reference=reservation.reference,
+                name=f"{reservation.first_name} {reservation.last_name}",
+                car_number=reservation.plate,
+                starts_at=reservation.starts_at,
+                ends_at=reservation.ends_at,
+                approved_at=decided_at or datetime.now(UTC),
+            )
+        except ValidationError as exc:
+            # Not retryable: the same data will fail the same way next time.
+            detail = "; ".join(error["msg"] for error in exc.errors())
+            logger.error("reservation %s cannot be written to the ledger: %s",
+                         reservation.reference, detail)
+            with session() as conn:
+                store.mark_ledger_failed(conn, request_id, f"invalid entry: {detail}")
+                store.log_event(
+                    conn, request_id, actor="system", kind="ledger_rejected", detail=detail
+                )
+            return None
+
+        try:
+            result = self.ledger.record(entry)
+        except LedgerUnavailableError as exc:
+            logger.warning("ledger unavailable for %s: %s", reservation.reference, exc)
+            with session() as conn:
+                store.mark_ledger_failed(conn, request_id, str(exc))
+                store.log_event(
+                    conn, request_id, actor="system", kind="ledger_failed", detail=str(exc)
+                )
+            return None
+
+        with session() as conn:
+            if result.written or result.duplicate:
+                store.mark_ledger_written(conn, request_id)
+                store.log_event(
+                    conn,
+                    request_id,
+                    actor="system",
+                    kind="ledger_written",
+                    detail=("already present" if result.duplicate else result.line),
+                )
+            else:
+                store.mark_ledger_failed(conn, request_id, result.detail)
+                store.log_event(
+                    conn,
+                    request_id,
+                    actor="system",
+                    kind="ledger_failed",
+                    detail=result.detail,
+                )
+        return result
+
+    def retry_pending_ledger_writes(self, limit: int = 50) -> list[LedgerResult]:
+        """Re-attempt every approved reservation not yet in the ledger.
+
+        Safe to run on a timer or a button: the MCP server is idempotent on the reference, so
+        a reservation written by an attempt that then lost its connection is reported as a
+        duplicate rather than being written twice.
+        """
+        with session() as conn:
+            outstanding = store.list_pending_ledger_writes(conn, limit=limit)
+
+        results: list[LedgerResult] = []
+        for request in outstanding:
+            with session() as conn:
+                reservation = repo.get_reservation(conn, request.reservation_reference)
+            if reservation is None:  # pragma: no cover - cascade delete prevents this
+                continue
+            result = self._write_to_ledger(request.id, reservation, request.decided_at)
+            if result is not None:
+                results.append(result)
+        return results
+
+    def ledger_health(self) -> dict:
+        try:
+            return self.ledger.health()
+        except Exception as exc:  # noqa: BLE001 - health must never raise
+            return {"backend": getattr(self.ledger, "name", "unknown"), "ok": False,
+                    "detail": str(exc)}
 
     def handle_reply(
         self, request_id: str, reply: str, *, sender: str = "administrator"

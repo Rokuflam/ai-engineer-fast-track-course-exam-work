@@ -262,3 +262,72 @@ def test_poll_applies_replies_waiting_on_the_channel(
 
 def test_poll_with_nothing_waiting_returns_an_empty_list(client: TestClient) -> None:
     assert client.post("/admin/poll").json() == []
+
+
+# --- ledger -----------------------------------------------------------------------
+
+
+def test_ledger_health_is_reported(client: TestClient) -> None:
+    payload = client.get("/admin/ledger/health").json()
+
+    assert payload["ok"] is True
+    assert payload["backend"] == "direct"
+
+
+def test_nothing_is_outstanding_before_an_approval(client: TestClient) -> None:
+    assert client.get("/admin/ledger/pending").json() == []
+
+
+def test_an_approved_reservation_reaches_the_ledger(
+    client: TestClient, escalated, ledger_store
+) -> None:
+    request, _ = escalated
+
+    client.post(f"/admin/requests/{request.id}/decision", json={"decision": "approved"})
+
+    lines = ledger_store.read()
+    assert len(lines) == 1
+    assert lines[0].count(" | ") == 3
+    assert client.get("/admin/ledger/pending").json() == []
+
+
+def test_an_outstanding_write_is_listed(client: TestClient, admin_service, escalated) -> None:
+    from parking_bot.db.database import session
+
+    request, _ = escalated
+    client.post(f"/admin/requests/{request.id}/decision", json={"decision": "approved"})
+
+    # Simulate the write never having happened.
+    with session() as conn:
+        conn.execute(
+            "UPDATE approval_requests SET ledger_written_at = NULL WHERE id = ?", (request.id,)
+        )
+
+    pending = client.get("/admin/ledger/pending").json()
+
+    assert [item["request_id"] for item in pending] == [request.id]
+
+
+def test_retry_records_an_outstanding_write(
+    client: TestClient, escalated, ledger_store
+) -> None:
+    from parking_bot.db.database import session
+
+    request, _ = escalated
+    client.post(f"/admin/requests/{request.id}/decision", json={"decision": "approved"})
+    with session() as conn:
+        conn.execute(
+            "UPDATE approval_requests SET ledger_written_at = NULL WHERE id = ?", (request.id,)
+        )
+
+    payload = client.post("/admin/ledger/retry").json()
+
+    assert payload["attempted"] == 1
+    assert payload["recorded"] == 1
+    assert client.get("/admin/ledger/pending").json() == []
+
+
+def test_retry_with_nothing_outstanding_is_a_no_op(client: TestClient) -> None:
+    payload = client.post("/admin/ledger/retry").json()
+
+    assert payload == {"attempted": 0, "recorded": 0, "results": []}

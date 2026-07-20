@@ -73,10 +73,35 @@ class Settings(BaseSettings):
     #: which is the safe default: an unauthenticated approval endpoint is worse than none.
     admin_callback_token: str = ""
 
+    # --- Reservation ledger (MCP) ---
+    # "stdio"  spawns the MCP server as a child process and speaks MCP over its pipes.
+    #          No open port, no token to leak: the default.
+    # "http"   connects to an already-running MCP server over streamable HTTP + bearer token.
+    # "direct" skips MCP and calls the store in-process. The documented fallback.
+    # "off"    disables ledger writing entirely.
+    ledger_backend: Literal["stdio", "http", "direct", "off"] = "stdio"
+    ledger_path: Path = PROJECT_ROOT / "data" / "ledger" / "confirmed-reservations.txt"
+    #: Every path the server touches must resolve inside this directory.
+    ledger_root: Path = PROJECT_ROOT / "data" / "ledger"
+    ledger_max_bytes: int = 5 * 1024 * 1024
+    #: Seconds to wait on an MCP call before giving up and queueing a retry.
+    ledger_timeout_seconds: float = 15.0
+
+    # http transport only
+    mcp_host: str = "127.0.0.1"
+    mcp_port: int = 8765
+    mcp_url: str = "http://127.0.0.1:8765/mcp"
+    #: Bearer token for the HTTP transport. Empty means the server refuses to start in HTTP
+    #: mode -- an unauthenticated write endpoint is not a thing we will serve by accident.
+    mcp_auth_token: str = ""
+    #: Requests per minute per client on the HTTP transport.
+    mcp_rate_limit_per_minute: int = 120
+
     def ensure_dirs(self) -> None:
         """Create parent directories for any file-backed settings."""
-        for path in (self.sqlite_path, self.checkpoint_path):
+        for path in (self.sqlite_path, self.checkpoint_path, self.ledger_path):
             path.parent.mkdir(parents=True, exist_ok=True)
+        self.ledger_root.mkdir(parents=True, exist_ok=True)
 
 
 @lru_cache(maxsize=1)

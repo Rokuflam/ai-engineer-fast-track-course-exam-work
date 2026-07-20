@@ -101,12 +101,19 @@ class ApprovalRequest(BaseModel):
     raw_reply: str | None = None
     decided_at: datetime | None = None
     expires_at: datetime | None = None
+    ledger_written_at: datetime | None = None
+    ledger_error: str | None = None
     created_at: datetime
     updated_at: datetime
 
     @property
     def is_open(self) -> bool:
         return self.status == "pending"
+
+    @property
+    def needs_ledger_write(self) -> bool:
+        """Approved, but not yet recorded in the ledger file."""
+        return self.status == "approved" and self.ledger_written_at is None
 
     @property
     def was_delivered(self) -> bool:

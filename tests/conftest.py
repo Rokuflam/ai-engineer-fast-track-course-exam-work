@@ -28,6 +28,8 @@ from parking_bot.admin_agent.service import AdminService, reset_admin_service, s
 from parking_bot.config import get_settings
 from parking_bot.db.database import create_schema, seed
 from parking_bot.escalation.channels import InboxChannel, reset_channel, set_channel
+from parking_bot.ledger.client import DirectLedgerClient, reset_ledger_client
+from parking_bot.ledger.store import LedgerStore, reset_ledger_store
 from parking_bot.retrieval.documents import load_and_split
 from parking_bot.retrieval.retriever import KnowledgeBaseRetriever, reset_retriever
 from parking_bot.retrieval.vector_store import add_documents, get_vector_store, reset_memory_stores
@@ -59,6 +61,11 @@ class HashingEmbeddings(Embeddings):
         return self._embed(text)
 
 
+def _ledger_store_for(tmp_path: Path) -> LedgerStore:
+    root = tmp_path / "ledger"
+    return LedgerStore(root / "confirmed-reservations.txt", root=root)
+
+
 def _reset_singletons() -> None:
     """Clear every process-wide cache the modules hold.
 
@@ -72,6 +79,8 @@ def _reset_singletons() -> None:
     reset_admin_service()
     reset_admin_agent()
     reset_admin_assistant()
+    reset_ledger_client()
+    reset_ledger_store()
 
 
 @pytest.fixture(autouse=True)
@@ -83,6 +92,11 @@ def isolated_settings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterat
     monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key-not-used")
     monkeypatch.setenv("ADMIN_CHANNEL", "inbox")
     monkeypatch.setenv("ADMIN_CALLBACK_TOKEN", "")
+    # "direct" rather than "stdio": spawning an MCP subprocess per test would dominate the
+    # run time. The MCP transport itself is covered by its own tests, which do spawn one.
+    monkeypatch.setenv("LEDGER_BACKEND", "direct")
+    monkeypatch.setenv("LEDGER_ROOT", str(tmp_path / "ledger"))
+    monkeypatch.setenv("LEDGER_PATH", str(tmp_path / "ledger" / "confirmed-reservations.txt"))
 
     _reset_singletons()
     yield
@@ -173,14 +187,24 @@ def inbox() -> InboxChannel:
 
 
 @pytest.fixture
-def admin_service(seeded_file_db, inbox: InboxChannel) -> AdminService:
+def ledger_store(tmp_path: Path) -> LedgerStore:
+    """A ledger confined to the test's own directory."""
+    return _ledger_store_for(tmp_path)
+
+
+@pytest.fixture
+def admin_service(seeded_file_db, inbox: InboxChannel, ledger_store: LedgerStore) -> AdminService:
     """A model-free admin service, also installed as the process default.
 
     Installing it matters: the admin tools and the API routes reach for
     ``get_admin_service()``, and without this they would build one that tries to talk to
-    Anthropic.
+    Anthropic and to spawn an MCP subprocess.
     """
-    service = AdminService(agent=TemplateOnlyAgent(), channel=inbox)
+    service = AdminService(
+        agent=TemplateOnlyAgent(),
+        channel=inbox,
+        ledger=DirectLedgerClient(ledger_store),
+    )
     set_admin_service(service)
     return service
 

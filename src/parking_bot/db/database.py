@@ -46,8 +46,36 @@ def session(db_path: Path | str | None = None) -> Iterator[sqlite3.Connection]:
         conn.close()
 
 
+#: Columns added after the first release. ``CREATE TABLE IF NOT EXISTS`` will not add a column
+#: to a table that already exists, so a database created by an earlier version needs them
+#: applied explicitly. Additive and nullable only -- anything destructive should be a real
+#: migration tool, not this.
+_ADDED_COLUMNS: tuple[tuple[str, str, str], ...] = (
+    ("approval_requests", "ledger_written_at", "TEXT"),
+    ("approval_requests", "ledger_error", "TEXT"),
+)
+
+
 def create_schema(conn: sqlite3.Connection) -> None:
     conn.executescript(SCHEMA_PATH.read_text(encoding="utf-8"))
+    _apply_additive_migrations(conn)
+
+
+def _apply_additive_migrations(conn: sqlite3.Connection) -> list[str]:
+    """Add any columns missing from an existing database. Returns what was added."""
+    applied: list[str] = []
+    for table, column, column_type in _ADDED_COLUMNS:
+        existing = {
+            row["name"] for row in conn.execute(f"PRAGMA table_info({table})").fetchall()
+        }
+        if not existing:
+            continue  # table not created yet; the schema script will make it
+        if column not in existing:
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {column_type}")
+            applied.append(f"{table}.{column}")
+    if applied:
+        conn.commit()
+    return applied
 
 
 def seed(conn: sqlite3.Connection, seed_path: Path | None = None) -> dict[str, int]:

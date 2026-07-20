@@ -60,6 +60,8 @@ def _row_to_request(row: sqlite3.Row) -> ApprovalRequest:
         raw_reply=row["raw_reply"],
         decided_at=_dt(row["decided_at"]),
         expires_at=_dt(row["expires_at"]),
+        ledger_written_at=_dt(row["ledger_written_at"]),
+        ledger_error=row["ledger_error"],
         created_at=_dt(row["created_at"]),  # type: ignore[arg-type]
         updated_at=_dt(row["updated_at"]),  # type: ignore[arg-type]
     )
@@ -242,6 +244,48 @@ def record_decision(
     )
     conn.commit()
     return get_request(conn, request_id)  # type: ignore[return-value]
+
+
+def mark_ledger_written(conn: sqlite3.Connection, request_id: str) -> None:
+    now = _now().isoformat()
+    conn.execute(
+        """
+        UPDATE approval_requests
+        SET ledger_written_at = ?, ledger_error = NULL, updated_at = ?
+        WHERE id = ?
+        """,
+        (now, now, request_id),
+    )
+    conn.commit()
+
+
+def mark_ledger_failed(conn: sqlite3.Connection, request_id: str, error: str) -> None:
+    """Record that the ledger write did not happen, leaving the request eligible for retry."""
+    conn.execute(
+        "UPDATE approval_requests SET ledger_error = ?, updated_at = ? WHERE id = ?",
+        (error[:1000], _now().isoformat(), request_id),
+    )
+    conn.commit()
+
+
+def list_pending_ledger_writes(
+    conn: sqlite3.Connection, *, limit: int = 100
+) -> list[ApprovalRequest]:
+    """Approved requests whose ledger entry is still outstanding.
+
+    Driven off ``ledger_written_at`` rather than off ``ledger_error`` so that a write which
+    never got as far as reporting an error -- a crash between the decision and the call -- is
+    still picked up.
+    """
+    rows = conn.execute(
+        """
+        SELECT * FROM approval_requests
+        WHERE status = 'approved' AND ledger_written_at IS NULL
+        ORDER BY decided_at LIMIT ?
+        """,
+        (limit,),
+    ).fetchall()
+    return [_row_to_request(row) for row in rows]
 
 
 def expire_stale(conn: sqlite3.Connection, *, now: datetime | None = None) -> list[str]:

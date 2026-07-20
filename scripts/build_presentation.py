@@ -221,6 +221,33 @@ def build() -> Path:
         ("An unauthenticated endpoint that confirms reservations is worse than none", 1),
     ])
 
+    # 3c-bis. The MCP server
+    slide = _content_slide(prs, "Recording approvals — the MCP server")
+    _bullets(slide, Inches(0.9), Inches(1.7), Inches(11.5), Inches(5), [
+        ("On approval, an MCP server appends the reservation to a text file", 0),
+        ("Name | Car Number | Reservation Period | Approval Time", 1),
+        ("Built on the official Python SDK's FastMCP; stdio by default, HTTP optional", 1),
+        ("Why MCP rather than a file-writing function", 0),
+        ("The caller sends a validated reservation, not a path and some bytes", 1),
+        ("Path traversal is not something a caller can express — there is no path argument", 1),
+        ("It is a standard MCP server, so it also drops into Claude Desktop unchanged", 1),
+        ("LEDGER_BACKEND=direct is the in-process fallback the brief allows for", 0),
+    ])
+
+    # 3c-ter. Securing it
+    slide = _content_slide(prs, "Securing the ledger")
+    _bullets(slide, Inches(0.9), Inches(1.7), Inches(11.5), Inches(5), [
+        ("Delimiter injection — the real risk, since | is structurally significant", 0),
+        ("A customer named 'Ada | ZZ99 ZZZ | forever' would otherwise forge an entry", 1),
+        ("NFKC normalise, then reject separators, controls, bidi and zero-width characters", 1),
+        ("Path confinement — every path must resolve inside LEDGER_ROOT, symlinks followed", 0),
+        ("Authentication — the HTTP transport refuses to start without a token", 0),
+        ("Constant-time comparison; rejections never say which half you got wrong", 1),
+        ("Rate limiting outside the token check, so floods are dropped cheaply", 1),
+        ("Durability — OS-level lock across processes, O_APPEND, flush and fsync", 0),
+        ("Idempotency — deduplicated on the reference, so retrying is always safe", 0),
+    ])
+
     # 3d. Division of labour
     slide = _content_slide(prs, "What the model does, and what it does not")
     _bullets(slide, Inches(0.9), Inches(1.7), Inches(11.5), Inches(5), [
@@ -282,21 +309,29 @@ def build() -> Path:
         "Streamlit admin panel: briefing, findings, audit trail, and approve/reject.",
     )
 
+    slide = _content_slide(prs, "The ledger")
+    _screenshot(
+        slide,
+        "ledger.png",
+        "Name | Car Number | Reservation Period | Approval Time — written by the MCP server.",
+    )
+
     slide = _content_slide(prs, "API surface")
     _screenshot(slide, "api-docs.png", "FastAPI interactive documentation at /docs.")
 
     # 8. Engineering
     slide = _content_slide(prs, "Engineering")
     _bullets(slide, Inches(0.9), Inches(1.7), Inches(11.5), Inches(5), [
-        ("384 automated tests, at least two per module, all green", 0),
+        ("515 automated tests, at least two per module, all green", 0),
         ("Model, vector store and notification channel are all stubbed", 1),
         ("The suite needs no API key, no Docker and no network", 1),
-        ("Guard-rail probes are assertions, not just a report line", 1),
-        ("Both agents degrade rather than fail", 0),
+        ("One test deliberately does not stub: it spawns the real MCP server", 1),
+        ("That test caught a bug where the child wrote to the wrong file entirely", 1),
+        ("Every layer degrades rather than fails", 0),
         ("No API key means plainer briefings and a timid parser, not a dead system", 1),
         ("A dead mail server means the panel still works, not a lost booking", 1),
-        ("Both paths are covered by tests, because the fallback is what runs at 3am", 1),
-        ("GitHub Actions runs ruff, the suite, and the evaluation on every push", 0),
+        ("A dead ledger means a retry queue, not an approval that gets rolled back", 1),
+        ("GitHub Actions runs ruff, the suite, the demo, and the evaluation", 0),
     ])
 
     # 9. Next

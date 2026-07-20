@@ -31,10 +31,27 @@ jobs:
       - name: Test
         run: pytest --cov=src/parking_bot --cov-report=term-missing -m "not integration"
 
-      # Exercises the full escalation loop through the real code paths. Cheap, and it catches
-      # wiring breaks that unit tests with stubbed seams would not.
-      - name: End-to-end escalation smoke test
+      # Exercises the full loop through the real code paths, including spawning the real MCP
+      # server over stdio. Cheap, and it catches wiring breaks that unit tests with stubbed
+      # seams would not.
+      - name: End-to-end escalation and ledger smoke test
         run: python scripts/demo_escalation.py
+
+      - name: Verify the ledger entry format
+        run: |
+          python - <<'EOF'
+          import re, subprocess, sys, tempfile, pathlib, os
+          # The demo prints the ledger; assert the format the specification requires.
+          out = subprocess.run([sys.executable, "scripts/demo_escalation.py"],
+                               capture_output=True, text=True, check=True).stdout
+          entry = next((l for l in out.splitlines() if l.count(" | ") == 3), None)
+          assert entry, "no ledger entry found in the demo output"
+          name, plate, period, approved = entry.split(" | ")
+          assert re.fullmatch(r"\d{4}-\d{2}-\d{2} \d{2}:\d{2} to \d{4}-\d{2}-\d{2} \d{2}:\d{2}",
+                              period), period
+          assert approved.endswith(" UTC"), approved
+          print("ledger format OK:", entry)
+          EOF
 
       # Real embeddings, real retrieval scores. --strict fails the build on a guard-rail
       # regression, so a leak cannot be merged quietly.

@@ -89,6 +89,11 @@ CREATE TABLE IF NOT EXISTS approval_requests (
     raw_reply             TEXT,
     decided_at            TEXT,
     expires_at            TEXT,
+    -- Set once the confirmed reservation has been recorded in the ledger by the MCP server.
+    -- Kept here rather than inferred from the file so that a retry knows what is outstanding
+    -- without having to parse and match the ledger back.
+    ledger_written_at     TEXT,
+    ledger_error          TEXT,
     created_at            TEXT NOT NULL,
     updated_at            TEXT NOT NULL
 );

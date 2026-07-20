@@ -23,7 +23,13 @@ import os  # noqa: E402
 _TMP = Path(tempfile.mkdtemp(prefix="parking-demo-"))
 os.environ["SQLITE_PATH"] = str(_TMP / "parking.db")
 os.environ["ADMIN_CHANNEL"] = "inbox"
+os.environ["LEDGER_ROOT"] = str(_TMP / "ledger")
+os.environ["LEDGER_PATH"] = str(_TMP / "ledger" / "confirmed-reservations.txt")
 os.environ.setdefault("ANTHROPIC_API_KEY", "")
+
+#: The MCP transport is the default in production. Pass --direct to skip spawning the
+#: subprocess, which makes the demo about a second faster.
+_USE_MCP = "--direct" not in sys.argv
 
 # ruff: noqa: E402, I001
 from parking_bot.admin_agent.agent import AdminAgent
@@ -31,6 +37,7 @@ from parking_bot.admin_agent.service import AdminService, set_admin_service
 from parking_bot.agent.tools import check_reservation, submit_reservation
 from parking_bot.db.database import init_db
 from parking_bot.escalation.channels import InboxChannel, set_channel
+from parking_bot.ledger.client import DirectLedgerClient, McpLedgerClient
 
 
 # The Windows console defaults to cp1252, which cannot encode the pound signs in our tariffs.
@@ -50,7 +57,9 @@ def main() -> int:
 
     agent = AdminAgent(model=None)
     agent._model_failed = True  # template path: no API key needed
-    service = AdminService(agent=agent, channel=channel)
+
+    ledger = McpLedgerClient(transport="stdio", timeout=60) if _USE_MCP else DirectLedgerClient()
+    service = AdminService(agent=agent, channel=channel, ledger=ledger)
     set_admin_service(service)
 
     start = datetime.now().replace(microsecond=0) + timedelta(days=7)
@@ -93,12 +102,27 @@ def main() -> int:
     rule("5. Customer checks again — the decision has reached them")
     print(check_reservation.invoke({"reference": reference}))
 
-    rule("6. Audit trail")
+    rule(f"6. The MCP server wrote it to the ledger ({ledger.name})")
+    ledger_path = Path(os.environ["LEDGER_PATH"])
+    if ledger_path.exists():
+        print("Name | Car Number | Reservation Period | Approval Time")
+        print("-" * 72)
+        print(ledger_path.read_text(encoding="utf-8"), end="")
+    else:
+        print(f"(nothing written — {ledger_path} does not exist)")
+
+    rule("7. Writing the same reservation again is a no-op")
+    repeat = service.retry_pending_ledger_writes()
+    lines = ledger_path.read_text(encoding="utf-8").strip().splitlines()
+    print(f"retry attempted {len(repeat)} write(s); the ledger still holds {len(lines)} entry")
+
+    rule("8. Audit trail")
     for event in service.history(message.request_id):
         detail = f" — {event.detail}" if event.detail else ""
         print(f"  {event.created_at:%H:%M:%S}  [{event.actor:<14}] {event.kind}{detail}")
 
-    print(f"\nDemo database: {_TMP}")
+    ledger.close()
+    print(f"\nDemo directory: {_TMP}")
     return 0
 
 

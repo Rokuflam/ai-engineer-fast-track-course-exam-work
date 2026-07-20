@@ -244,6 +244,67 @@ def poll(service: ServiceDep) -> list[DecisionResponse]:
     return [_decision_response(resolution) for resolution in service.poll_channel()]
 
 
+# --- ledger -----------------------------------------------------------------------
+
+
+class LedgerEntryView(BaseModel):
+    written: bool
+    reference: str
+    line: str
+    duplicate: bool
+    detail: str
+
+
+class LedgerRetryResponse(BaseModel):
+    attempted: int
+    recorded: int
+    results: list[LedgerEntryView]
+
+
+@router.get("/ledger/health", tags=["admin"])
+def ledger_health(service: ServiceDep) -> dict[str, Any]:
+    """Whether the MCP ledger server is reachable, and how many entries it holds."""
+    return service.ledger_health()
+
+
+@router.get("/ledger/pending", response_model=list[ApprovalSummary])
+def ledger_pending(service: ServiceDep) -> list[ApprovalSummary]:
+    """Approved reservations whose ledger entry has not been written yet."""
+    from parking_bot.db.database import session
+    from parking_bot.escalation import store
+
+    with session() as conn:
+        outstanding = store.list_pending_ledger_writes(conn)
+        return [
+            ApprovalSummary.from_pending(service._hydrate(conn, request))
+            for request in outstanding
+        ]
+
+
+@router.post("/ledger/retry", response_model=LedgerRetryResponse)
+def ledger_retry(service: ServiceDep, limit: int = 50) -> LedgerRetryResponse:
+    """Re-attempt outstanding ledger writes.
+
+    Idempotent on the reservation reference, so this is safe to call repeatedly and safe to
+    put on a timer.
+    """
+    results = service.retry_pending_ledger_writes(limit=limit)
+    return LedgerRetryResponse(
+        attempted=len(results),
+        recorded=sum(1 for result in results if result.written or result.duplicate),
+        results=[
+            LedgerEntryView(
+                written=result.written,
+                reference=result.reference,
+                line=result.line,
+                duplicate=result.duplicate,
+                detail=result.detail,
+            )
+            for result in results
+        ],
+    )
+
+
 # --- assistant --------------------------------------------------------------------
 
 

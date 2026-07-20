@@ -66,6 +66,28 @@ with st.sidebar:
 
     st.caption(f"Signed in as **{SETTINGS.admin_name}**")
 
+    st.divider()
+    st.subheader("Ledger")
+    try:
+        ledger = api("GET", "/admin/ledger/health").json()
+        if ledger.get("ok"):
+            st.success(f"{ledger['backend']} · {ledger.get('entries', 0)} entries")
+        else:
+            st.error(f"{ledger.get('backend')} unreachable\n\n{ledger.get('detail', '')}")
+
+        outstanding = api("GET", "/admin/ledger/pending").json()
+        if outstanding:
+            # Surfaced rather than hidden: an approved reservation missing from the ledger is
+            # exactly the state someone needs to know about.
+            st.warning(f"{len(outstanding)} approved but not yet written")
+            if st.button("Retry ledger writes", use_container_width=True):
+                result = api("POST", "/admin/ledger/retry").json()
+                st.success(f"Recorded {result['recorded']} of {result['attempted']}.")
+                st.rerun()
+    except httpx.HTTPError as exc:
+        st.warning(f"Ledger status unavailable: {exc}")
+
+    st.divider()
     if st.button("Refresh queue", use_container_width=True):
         st.rerun()
 
